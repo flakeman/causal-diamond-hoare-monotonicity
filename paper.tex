@@ -1,0 +1,189 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{
+  basicstyle=\small\ttfamily,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false
+}
+
+\title{Causal Diamond Hoare Monotonicity}
+\author{Vladimir Kulanov}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We formalize Hoare reasoning for a family of transition relations indexed by diamonds with natural-number depths. A transition system supplies a monotonicity proof stating that every transition available at a smaller depth is also available at a greater depth. A Hoare triple valid at the greater depth therefore remains valid at the smaller depth. We prove this rule and the standard rule of consequence in Lean~4, derive a combined rule, and give a finite-state example in which the reverse depth implication fails. The formalization isolates the relation-inclusion argument from the interpretation of diamonds in any application.
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+Hoare logic expresses partial correctness by requiring that executions from states satisfying a precondition reach outcomes satisfying a postcondition \cite{hoare1969}. When the set of admissible transitions depends on an index, a single correctness proof can cover several indices. In particular, a proof covering every admissible transition at one index also covers any index whose transition relation is included in that relation.
+
+The Lean~4 development studied here uses a record called \texttt{Diamond} as its index type. The nesting predicate compares the depths of two such records. Each transition system must provide a proof that its transition relations respect this comparison. The main theorem establishes the corresponding direction of implication for Hoare validity. This distinction between monotonicity of transitions and antitonicity of validity determines which way a proof can be transported.
+
+\section{Mathematical Model and Definitions}
+
+\paragraph{Diamonds and nesting.}
+A diamond $d$ is a pair of natural numbers with fields $\operatorname{id}(d)$ and $\operatorname{depth}(d)$. Define
+$$
+d_1 \preceq d_2
+\quad\Longleftrightarrow\quad
+\operatorname{depth}(d_1) \leq \operatorname{depth}(d_2).
+$$
+This is a preorder by reflexivity and transitivity of $\leq$ on $\mathbb{N}$. Two diamonds can have the same depth and different identifiers, so mutual nesting does not imply equality of diamond records.
+
+\paragraph{Transition systems.}
+A transition system consists of a state type $S$, a relation $R_d$ on $S$ for each diamond $d$, and a proof of
+$$
+\forall d_1,d_2,s,t,\qquad
+d_1 \preceq d_2 \ \Longrightarrow\
+R_{d_1}(s,t) \ \Longrightarrow\ R_{d_2}(s,t).
+$$
+Equivalently, $d_1 \preceq d_2$ implies $R_{d_1} \subseteq R_{d_2}$, where inclusion is understood pointwise. If two diamonds have equal depths, nesting holds in both directions. The monotonicity requirement then gives $R_{d_1}(s,t) \leftrightarrow R_{d_2}(s,t)$ for every $s,t$.
+
+\paragraph{Hoare triples.}
+For predicates $P,Q$ on $S$, write $\{P\}\,d\,\{Q\}$ for the proposition
+$$
+\forall s,t \in S,\qquad
+P(s) \ \Longrightarrow\ R_d(s,t) \ \Longrightarrow\ Q(t).
+$$
+This definition quantifies over all related pairs. If a state satisfying $P$ has several successors, each must satisfy $Q$. If it has no successors, the condition holds vacuously at that state.
+
+\section{Main Theorem and Proof Sketch}
+
+\paragraph{Diamond shrinkage.}
+For any transition system, diamonds $d_1,d_2$, and predicates $P,Q$, we have
+$$
+d_1 \preceq d_2
+\quad\Longrightarrow\quad
+\bigl(\{P\}\,d_2\,\{Q\} \ \Longrightarrow\ \{P\}\,d_1\,\{Q\}\bigr).
+$$
+To prove the conclusion, fix arbitrary $s,t$ such that $P(s)$ and $R_{d_1}(s,t)$. Monotonicity gives $R_{d_2}(s,t)$. Apply the assumed triple at $d_2$ to $P(s)$ and this transition to obtain $Q(t)$. Since $s,t$ were arbitrary, this proves the triple at $d_1$. Thus, for fixed $P,Q$, the diamonds at which the triple holds form a downward-closed set under $\preceq$.
+
+\paragraph{Consequence.}
+Write $A \Rightarrow B$ for pointwise implication between predicates on $S$. At any fixed diamond $d$,
+$$
+(P' \Rightarrow P) \ \land\ (Q \Rightarrow Q') \ \land\
+\{P\}\,d\,\{Q\}
+\quad\Longrightarrow\quad
+\{P'\}\,d\,\{Q'\}.
+$$
+Given $P'(s)$ and $R_d(s,t)$, the first implication gives $P(s)$. The assumed triple yields $Q(t)$, and the second implication gives $Q'(t)$.
+
+\paragraph{Combined rule.}
+Applying diamond shrinkage and then consequence gives
+$$
+d_1 \preceq d_2 \ \land\ (P' \Rightarrow P) \ \land\
+(Q \Rightarrow Q') \ \land\ \{P\}\,d_2\,\{Q\}
+\quad\Longrightarrow\quad
+\{P'\}\,d_1\,\{Q'\}.
+$$
+The two rules can also be applied in the opposite order, since consequence works at a fixed diamond and shrinkage works with any fixed pair of predicates.
+
+\section{Formalization Architecture in Lean 4}
+
+The implementation imports \texttt{Lean} and places its declarations in the \texttt{CausalHoare} namespace. The \texttt{TransitionSystem} structure packages the state type, indexed relation, and monotonicity proof. The predicates in \texttt{HoareTriple} are typed over the state type of the supplied system. Each proof introduces the two states, a precondition proof, and a transition proof. Consequence composes predicate implications with the assumed triple. Shrinkage passes the transition through the system's \texttt{mono} field before applying the assumed triple. Both proofs reduce to function application and use no search tactics or classical reasoning. Lean~4 elaborates the declarations and its kernel checks the resulting proof terms \cite{demoura2021}.
+
+\begin{lstlisting}[mathescape=true]
+import Lean
+
+namespace CausalHoare
+
+structure Diamond where
+  id : Nat
+  depth : Nat
+
+def Nested (d1 d2 : Diamond) : Prop :=
+  d1.depth $\leq$ d2.depth
+
+structure TransitionSystem where
+  State : Type
+  step : Diamond $\to$ State $\to$ State $\to$ Prop
+  mono : $\forall$ d1 d2 s t, Nested d1 d2 $\to$ step d1 s t $\to$ step d2 s t
+
+def HoareTriple (T : TransitionSystem) (d : Diamond)
+    (P Q : T.State $\to$ Prop) : Prop :=
+  $\forall$ s t, P s $\to$ T.step d s t $\to$ Q t
+
+theorem hoare_consequence (T : TransitionSystem) (d : Diamond)
+    (P P' Q Q' : T.State $\to$ Prop)
+    (hP : $\forall$ s, P' s $\to$ P s) (hQ : $\forall$ t, Q t $\to$ Q' t)
+    (hT : HoareTriple T d P Q) : HoareTriple T d P' Q' := by
+  intro s t hps hst
+  exact hQ t (hT s t (hP s hps) hst)
+
+theorem hoare_shrink_diamond (T : TransitionSystem) (d1 d2 : Diamond)
+    (P Q : T.State $\to$ Prop)
+    (hn : Nested d1 d2) (hT : HoareTriple T d2 P Q) :
+    HoareTriple T d1 P Q := by
+  intro s t hps hst
+  exact hT s t hps (T.mono d1 d2 s t hn hst)
+
+end CausalHoare
+\end{lstlisting}
+
+\section{Examples and Limitations}
+
+\paragraph{A threshold transition system.}
+Take the state set $S=\{0,1\}$ and define
+$$
+R_d(s,t)
+\quad\Longleftrightarrow\quad
+(s=t)\ \lor\
+\bigl(s=0 \ \land\ t=1 \ \land\ 1 \leq \operatorname{depth}(d)\bigr).
+$$
+The identity transitions occur at every depth. If a transition uses the second disjunct and $d_1 \preceq d_2$, transitivity gives $1 \leq \operatorname{depth}(d_2)$. Hence the system satisfies the monotonicity requirement.
+
+Let $d_i$ have depth $i$ for $i \in \{0,1\}$, and take $P(s)$ to mean $s=0$. With $Q(t)$ given by $t=0 \lor t=1$, the triple holds at $d_1$ because every state satisfies $Q$. Diamond shrinkage gives the triple at $d_0$. With the stronger postcondition $Q_0(t)$ given by $t=0$, the triple holds at $d_0$ because its only transitions are identities. At $d_1$ the transition from $0$ to $1$ violates $Q_0$. This gives a counterexample to the converse of diamond shrinkage.
+
+\paragraph{Scope.}
+The formal model contains a depth preorder and indexed relations. It has no representation of spacetime events, causal intervals, or geometric containment. An application interpreting diamonds as causal regions must separately justify that its chosen depth comparison implies transition inclusion. In particular, equal depth forces pointwise equivalence of the two relations even when the diamond identifiers differ. Hoare validity also gives no existence or termination guarantee. Its interpretation as a statement about complete terminating executions requires the supplied transition relation to represent their initial and final states.
+
+\section{Verification and Reproducibility}
+
+Place the supplied Lean source in \texttt{Proof.lean} at the package root. The following \texttt{lakefile.toml} makes the module a default build target.
+\begin{lstlisting}
+name = "causal_hoare"
+defaultTargets = ["Proof"]
+
+[[lean_lib]]
+name = "Proof"
+\end{lstlisting}
+With Lake available through the selected Lean~4 toolchain, run the following command from the package root.
+\begin{lstlisting}
+lake build
+\end{lstlisting}
+Record the toolchain identifier in \texttt{lean-toolchain} to make subsequent builds use the same release. The source imports only \texttt{Lean}, so this configuration requires no additional package dependencies.
+
+Both theorem bodies are complete and the supplied source has zero \texttt{sorry} occurrences. To inspect the axiom dependencies of the elaborated theorems, append these commands after \texttt{end CausalHoare} and rebuild.
+\begin{lstlisting}
+#print axioms CausalHoare.hoare_consequence
+#print axioms CausalHoare.hoare_shrink_diamond
+\end{lstlisting}
+The expected result is an empty axiom dependency list for each theorem. The monotonicity property is a field of the input transition system and is supplied as a proof argument. No build or axiom audit was executed for this paper.
+
+\begin{thebibliography}{9}
+
+\bibitem{hoare1969}
+C.~A.~R. Hoare.
+\newblock An axiomatic basis for computer programming.
+\newblock \emph{Communications of the ACM}, 12(10), 576--580 and 583, 1969.
+\newblock \url{https://doi.org/10.1145/363235.363259}
+
+\bibitem{demoura2021}
+Leonardo de Moura and Sebastian Ullrich.
+\newblock The Lean~4 theorem prover and programming language.
+\newblock In \emph{Automated Deduction -- CADE 28}, Lecture Notes in
+  Computer Science, volume 12699, pages 625--635. Springer, 2021.
+\newblock \url{https://doi.org/10.1007/978-3-030-79876-5_37}
+
+\end{thebibliography}
+
+\end{document}
